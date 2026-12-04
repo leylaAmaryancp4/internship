@@ -1,0 +1,395 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  EDU_LEAD
+  ADMIN_LEAD
+  DIRECTOR
+  STUDENT
+}
+
+enum SurveyStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  CLOSED
+  CANCELLED
+}
+
+enum AnonymityMode {
+  IDENTIFIED
+  ANONYMOUS
+}
+
+enum QuestionType {
+  RATING
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  YES_NO
+  TEXT
+}
+
+enum InvitationStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  SUBMITTED
+}
+
+enum Sentiment {
+  POSITIVE
+  NEUTRAL
+  NEGATIVE
+  MIXED
+}
+
+enum ThemeStatus {
+  SUGGESTED
+  APPROVED
+  DISMISSED
+  MERGED
+}
+
+enum IssueCategory {
+  EDUCATIONAL
+  ADMINISTRATIVE
+  OTHER
+}
+
+enum IssuePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IssueStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  REOPENED
+}
+
+enum DeliveryStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+model User {
+  id             String             @id @default(cuid())
+  email          String             @unique
+  name           String
+  passwordHash   String
+  role           Role
+  active         Boolean            @default(true)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  memberships    GroupMember[]
+  lecturer       Lecturer?
+  ownedIssues    Issue[]            @relation("IssueOwner")
+  createdIssues  Issue[]            @relation("IssueCreator")
+  invitations    SurveyInvitation[]
+  responses      Response[]
+  notifications  Notification[]
+  auditLogs      AuditLog[]
+  issueEvents    IssueHistory[]
+  surveysCreated Survey[]           @relation("SurveyCreator")
+
+  @@index([role, active])
+}
+
+model Group {
+  id          String          @id @default(cuid())
+  name        String          @unique
+  description String?
+  archived    Boolean         @default(false)
+  createdAt   DateTime        @default(now())
+  members     GroupMember[]
+  lecturers   LecturerGroup[]
+  targets     SurveyTarget[]
+  responses   Response[]
+}
+
+model GroupMember {
+  id      String @id @default(cuid())
+  groupId String
+  userId  String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, userId])
+  @@index([userId])
+}
+
+model Lecturer {
+  id     String          @id @default(cuid())
+  userId String          @unique
+  title  String?
+  user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  groups LecturerGroup[]
+}
+
+model LecturerGroup {
+  lecturerId String
+  groupId    String
+  courseName String
+  lecturer   Lecturer @relation(fields: [lecturerId], references: [id], onDelete: Cascade)
+  group      Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@id([lecturerId, groupId])
+}
+
+model Survey {
+  id                   String             @id @default(cuid())
+  title                String
+  description          String?
+  status               SurveyStatus       @default(DRAFT)
+  anonymity            AnonymityMode      @default(ANONYMOUS)
+  allowResubmit        Boolean            @default(false)
+  startsAt             DateTime?
+  endsAt               DateTime?
+  reminderOffsetsHours Int[]              @default([])
+  minSampleSize        Int                @default(5)
+  publishedAt          DateTime?
+  closedAt             DateTime?
+  createdById          String
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  createdBy            User               @relation("SurveyCreator", fields: [createdById], references: [id])
+  questions            SurveyQuestion[]
+  targets              SurveyTarget[]
+  invitations          SurveyInvitation[]
+  responses            Response[]
+  reminders            Reminder[]
+  analyses             AIAnalysis[]
+  issues               Issue[]
+
+  @@index([status])
+  @@index([createdById])
+}
+
+model SurveyQuestion {
+  id             String       @id @default(cuid())
+  surveyId       String
+  order          Int
+  type           QuestionType
+  prompt         String
+  required       Boolean      @default(true)
+  allowComment   Boolean      @default(false)
+  minRating      Int          @default(1)
+  maxRating      Int          @default(5)
+  options        String[]     @default([])
+  category       String?
+  comparableKey  String?
+  survey         Survey       @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  answers        Answer[]
+
+  @@unique([surveyId, order])
+  @@index([comparableKey])
+}
+
+model SurveyTarget {
+  id       String @id @default(cuid())
+  surveyId String
+  groupId  String
+  survey   Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  group    Group  @relation(fields: [groupId], references: [id])
+
+  @@unique([surveyId, groupId])
+}
+
+// Participation is stored here, separate from answer content.
+// Anonymous responses do not point back at this row.
+model SurveyInvitation {
+  id           String           @id @default(cuid())
+  surveyId     String
+  userId       String
+  status       InvitationStatus @default(NOT_STARTED)
+  submittedAt  DateTime?
+  draftAnswers Json?
+  survey       Survey           @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  user         User             @relation(fields: [userId], references: [id])
+
+  @@unique([surveyId, userId])
+  @@index([status])
+}
+
+model Response {
+  id          String    @id @default(cuid())
+  surveyId    String
+  // Null for anonymous surveys. PostgreSQL unique constraints allow many nulls.
+  userId      String?
+  // Set only when the cohort is large enough that the group id does not identify a student.
+  groupId     String?
+  submittedAt DateTime  @default(now())
+  survey      Survey    @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  user        User?     @relation(fields: [userId], references: [id])
+  group       Group?    @relation(fields: [groupId], references: [id])
+  answers     Answer[]
+
+  @@unique([surveyId, userId])
+  @@index([surveyId])
+  @@index([groupId])
+}
+
+model Answer {
+  id           String          @id @default(cuid())
+  responseId   String
+  questionId   String
+  ratingValue  Int?
+  textValue    String?
+  choiceValues String[]        @default([])
+  comment      String?
+  sentiment    Sentiment?
+  response     Response        @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  question     SurveyQuestion  @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  themes       ThemeComment[]
+
+  @@unique([responseId, questionId])
+  @@index([questionId])
+}
+
+model Reminder {
+  id        String         @id @default(cuid())
+  surveyId  String
+  userId    String
+  stage     String
+  status    DeliveryStatus @default(QUEUED)
+  attempts  Int            @default(0)
+  lastError String?
+  sentAt    DateTime?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  survey    Survey         @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  @@unique([surveyId, userId, stage])
+  @@index([status])
+}
+
+model AIAnalysis {
+  id               String          @id @default(cuid())
+  surveyId         String
+  version          Int
+  provider         String
+  model            String
+  summary          String
+  suggestedActions String[]        @default([])
+  confidence       String
+  createdAt        DateTime        @default(now())
+  survey           Survey          @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  themes           FeedbackTheme[]
+
+  @@unique([surveyId, version])
+  @@index([surveyId, createdAt])
+}
+
+model FeedbackTheme {
+  id           String       @id @default(cuid())
+  analysisId   String
+  surveyId     String
+  label        String
+  description  String
+  sentiment    Sentiment
+  commentCount Int
+  status       ThemeStatus  @default(SUGGESTED)
+  confidence   String?
+  mergedIntoId String?
+  analysis     AIAnalysis   @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  mergedInto   FeedbackTheme?  @relation("ThemeMerge", fields: [mergedIntoId], references: [id])
+  mergedFrom   FeedbackTheme[] @relation("ThemeMerge")
+  comments     ThemeComment[]
+  issues       Issue[]
+
+  @@index([surveyId, status])
+}
+
+model ThemeComment {
+  id       String        @id @default(cuid())
+  themeId  String
+  answerId String
+  excerpt  String
+  theme    FeedbackTheme @relation(fields: [themeId], references: [id], onDelete: Cascade)
+  answer   Answer        @relation(fields: [answerId], references: [id], onDelete: Cascade)
+
+  @@unique([themeId, answerId])
+}
+
+model Issue {
+  id           String         @id @default(cuid())
+  title        String
+  description  String
+  category     IssueCategory
+  priority     IssuePriority  @default(MEDIUM)
+  status       IssueStatus    @default(OPEN)
+  ownerId      String
+  createdById  String
+  dueDate      DateTime
+  resolution   String?
+  reopenReason String?
+  surveyId     String?
+  themeId      String?
+  resolvedAt   DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  owner        User           @relation("IssueOwner", fields: [ownerId], references: [id])
+  createdBy    User           @relation("IssueCreator", fields: [createdById], references: [id])
+  survey       Survey?        @relation(fields: [surveyId], references: [id])
+  theme        FeedbackTheme? @relation(fields: [themeId], references: [id])
+  history      IssueHistory[]
+
+  @@index([ownerId, status])
+  @@index([status, dueDate])
+}
+
+model IssueHistory {
+  id         String       @id @default(cuid())
+  issueId    String
+  actorId    String?
+  action     String
+  fromStatus IssueStatus?
+  toStatus   IssueStatus?
+  note       String?
+  createdAt  DateTime     @default(now())
+  issue      Issue        @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  actor      User?        @relation(fields: [actorId], references: [id])
+
+  @@index([issueId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String
+  body      String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String
+  metadata  Json?
+  createdAt DateTime @default(now())
+  actor     User?    @relation(fields: [actorId], references: [id])
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+}
+
+model AppSetting {
+  key   String @id
+  value Json
+}
