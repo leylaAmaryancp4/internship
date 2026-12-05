@@ -1,0 +1,6 @@
+node_modules/
+.env
+npm-debug.log*
+coverage/
+prisma/*.db
+prisma/*.db-journal
